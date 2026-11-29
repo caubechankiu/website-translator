@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import { query } from "@anthropic-ai/claude-agent-sdk";
+import { splitMarkdown } from "./chunk.js";
 import { config } from "./config.js";
 
 // Trên Vercel: SDK tìm binary Claude Code qua tên package ghép động nên Vercel
@@ -32,8 +33,34 @@ Chỉ trả về Markdown đã dịch. Không thêm lời giải thích hay ghi 
 
 export class TranslationError extends Error {}
 
+/** Độ dài tối đa (ký tự) của mỗi đoạn gửi đi dịch; nội dung dài hơn sẽ được cắt nhỏ. */
+const MAX_CHUNK_CHARS = config.TRANSLATE_CHUNK_CHARS;
+/** Số đoạn dịch song song cùng lúc. */
+const CONCURRENCY = config.TRANSLATE_CONCURRENCY;
+
+/**
+ * Dịch Markdown sang tiếng Việt. Nội dung dài được cắt thành nhiều đoạn
+ * (tại ranh giới khối, không cắt ngang code block/bảng), dịch song song rồi ghép lại đúng thứ tự.
+ */
 export async function translateToVietnamese(url: string, content: string): Promise<string> {
-  const prompt = `Dịch nội dung Markdown của trang ${url} bên trong thẻ <content> sang tiếng Việt.\n\n<content>\n${content}\n</content>`;
+  const chunks = splitMarkdown(content, MAX_CHUNK_CHARS);
+  if (chunks.length <= 1) return translateChunk(url, content);
+
+  const results = await mapWithConcurrency(chunks, CONCURRENCY, (chunk, i) =>
+    translateChunk(url, chunk, { index: i + 1, total: chunks.length }),
+  );
+  return results.join("\n\n");
+}
+
+async function translateChunk(
+  url: string,
+  content: string,
+  part?: { index: number; total: number },
+): Promise<string> {
+  const partNote = part
+    ? ` Đây là phần ${part.index}/${part.total} của trang (đã được cắt nhỏ để dịch); chỉ dịch đúng phần này, không thêm hay bỏ bớt nội dung, không tự mở/đóng code block ngoài những gì có sẵn.`
+    : "";
+  const prompt = `Dịch nội dung Markdown của trang ${url} bên trong thẻ <content> sang tiếng Việt.${partNote}\n\n<content>\n${content}\n</content>`;
 
   const stream = query({
     prompt,
@@ -53,7 +80,27 @@ export async function translateToVietnamese(url: string, content: string): Promi
     if (message.subtype === "success" && !message.is_error) {
       return message.result.trim();
     }
-    throw new TranslationError(`Dịch thất bại: ${message.subtype}`);
+    throw new TranslationError(
+      `Dịch thất bại${part ? ` (phần ${part.index}/${part.total})` : ""}: ${message.subtype}`,
+    );
   }
   throw new TranslationError("Agent kết thúc mà không trả kết quả");
+}
+
+/** Chạy `fn` cho từng phần tử với tối đa `limit` tác vụ đồng thời, giữ nguyên thứ tự kết quả. */
+async function mapWithConcurrency<T, R>(
+  items: T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++;
+      results[i] = await fn(items[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  return results;
 }
