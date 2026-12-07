@@ -114,6 +114,25 @@ export function normalizePre(root: Element) {
   }
 }
 
+/**
+ * Diagram Mermaid -> ```mermaid. Nhiều theme (MkDocs Material, Zensical…) render diagram vào shadow root
+ * đóng rồi thay <pre class="mermaid">, nên DOM thật mất mã nguồn: khi đó `staticSources` (mã nguồn lấy từ
+ * HTML gốc của trang, theo thứ tự) được dùng — chỉ khi số lượng khớp để không gán nhầm diagram.
+ */
+export function normalizeMermaid(root: Element, staticSources: string[] = []) {
+  const doc = root.ownerDocument;
+  const diagrams = [...root.querySelectorAll(".mermaid")].filter((el) => !el.parentElement?.closest(".mermaid"));
+  const useStatic = staticSources.length === diagrams.length;
+  diagrams.forEach((el, i) => {
+    const source = (el.textContent ?? "").trim() || (useStatic ? staticSources[i] : "");
+    if (source) el.replaceWith(makeCodeBlock(doc, source, "mermaid"));
+  });
+}
+
+/** Diagram Mermaid trong vùng nội dung đã mất mã nguồn (render vào shadow DOM). */
+export const hasRenderedMermaid = (root: Element) =>
+  [...root.querySelectorAll(".mermaid")].some((el) => !(el.textContent ?? "").trim());
+
 /** Đường dẫn tương đối -> tuyệt đối theo trang gốc; ảnh lazy-load lấy từ data-src. */
 export function absolutizeUrls(root: Element) {
   for (const a of root.querySelectorAll<HTMLAnchorElement>("a[href]")) {

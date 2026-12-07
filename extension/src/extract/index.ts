@@ -6,7 +6,15 @@
 import TurndownService from "turndown";
 import { gfm } from "turndown-plugin-gfm";
 import { ADAPTERS, type Adapter } from "./adapters";
-import { absolutizeUrls, flattenDetails, normalizePre, removeAll, text } from "./helpers";
+import {
+  absolutizeUrls,
+  flattenDetails,
+  hasRenderedMermaid,
+  normalizeMermaid,
+  normalizePre,
+  removeAll,
+  text,
+} from "./helpers";
 
 export type ExtractResult = { markdown: string; adapter: string };
 
@@ -54,7 +62,26 @@ function toMarkdown(html: Element): string {
     .trim();
 }
 
-function extractMarkdown(): ExtractResult | null {
+/**
+ * Mã nguồn Mermaid lấy từ HTML gốc của trang (bản server trả về, trước khi JS render diagram).
+ * Trang tài liệu tĩnh nên request này thường trúng cache của trình duyệt.
+ */
+async function staticMermaidSources(adapter: Adapter): Promise<string[]> {
+  try {
+    const res = await fetch(location.href, { credentials: "same-origin", cache: "force-cache" });
+    if (!res.ok) return [];
+    const staticDoc = new DOMParser().parseFromString(await res.text(), "text/html");
+    const root = findRoot(staticDoc, adapter);
+    if (!root) return [];
+    return [...root.querySelectorAll(".mermaid")]
+      .filter((el) => !el.parentElement?.closest(".mermaid"))
+      .map((el) => (el.textContent ?? "").trim());
+  } catch {
+    return [];
+  }
+}
+
+async function extractMarkdown(): Promise<ExtractResult | null> {
   for (const adapter of ADAPTERS) {
     if (!adapter.detect(document)) continue;
     const original = findRoot(document, adapter);
@@ -62,6 +89,7 @@ function extractMarkdown(): ExtractResult | null {
 
     const root = original.cloneNode(true) as Element;
     removeAll(root, adapter.remove);
+    normalizeMermaid(root, hasRenderedMermaid(root) ? await staticMermaidSources(adapter) : []);
     adapter.normalize?.(root);
     removeAll(root, ALWAYS_REMOVE);
     flattenDetails(root);
@@ -81,5 +109,5 @@ function extractMarkdown(): ExtractResult | null {
   return null;
 }
 
-(globalThis as { __websiteTranslatorExtract?: () => ExtractResult | null }).__websiteTranslatorExtract =
+(globalThis as { __websiteTranslatorExtract?: () => Promise<ExtractResult | null> }).__websiteTranslatorExtract =
   extractMarkdown;

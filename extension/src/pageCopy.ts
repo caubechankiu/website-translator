@@ -147,7 +147,7 @@ async function grabFromCopyButton(
 
 /**
  * Trang không có nút copy: tự chuyển HTML trong vùng nội dung sang Markdown
- * (adapter cho Starlight, Docusaurus, VitePress, MkDocs Material, còn lại dùng generic).
+ * (adapter cho Starlight, Docusaurus, VitePress, Zensical, MkDocs Material, TypeDoc, còn lại dùng generic).
  */
 export async function extractMarkdownFromDom(tabId: number): Promise<{ markdown: string; adapter: string } | undefined> {
   try {
