@@ -7,6 +7,7 @@ import DOMPurify from "dompurify";
 import GithubSlugger from "github-slugger";
 import hljs from "highlight.js/lib/common";
 import { marked } from "marked";
+import { bindLightbox, markZoomable } from "./lightbox";
 
 /** Đổi đường dẫn tương đối thành tuyệt đối theo URL trang gốc. */
 function absolutize(el: Element, attr: string, baseUrl: string) {
@@ -121,6 +122,7 @@ async function renderMermaid(container: HTMLElement) {
       figure.className = "mermaid-diagram";
       figure.innerHTML = svg;
       pre.replaceWith(figure);
+      markZoomable(figure);
     } catch (err) {
       console.warn("Sơ đồ mermaid không hợp lệ, hiển thị dạng code", err);
       // mermaid.render có thể để lại phần tử tạm (#dmermaid-…) trong body khi lỗi.
@@ -298,6 +300,8 @@ export function renderMarkdown(
     a.rel = "noopener noreferrer";
     if (onNavigate && isSameSitePage(a.href, baseUrl)) a.dataset.sameSite = "";
   }
+  markZoomable(container);
+  bindLightbox(container);
   bindLinks(container);
   handlers.set(container, { onNavigate, onAnchor });
 }
