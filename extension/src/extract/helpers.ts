@@ -133,6 +133,151 @@ export function normalizeMermaid(root: Element, staticSources: string[] = []) {
 export const hasRenderedMermaid = (root: Element) =>
   [...root.querySelectorAll(".mermaid")].some((el) => !(el.textContent ?? "").trim());
 
+const FORM_CONTROLS = "select, input, textarea";
+const isToggle = (el: Element): el is HTMLInputElement =>
+  el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio");
+
+/**
+ * Chép trạng thái hiện tại của form (checkbox đang tick, option đang chọn, chữ đã gõ) từ DOM thật sang bản clone
+ * dưới dạng attribute — cloneNode không giữ lựa chọn của <select>. Gọi ngay sau khi clone, khi hai cây còn khớp nhau.
+ */
+export function snapshotFormState(original: Element, clone: Element) {
+  const live = [...original.querySelectorAll(FORM_CONTROLS)];
+  const copies = [...clone.querySelectorAll(FORM_CONTROLS)];
+  if (live.length !== copies.length) return;
+  live.forEach((el, i) => {
+    const copy = copies[i];
+    if (el instanceof HTMLSelectElement) {
+      const options = [...copy.querySelectorAll("option")];
+      [...el.options].forEach((option, j) => options[j]?.toggleAttribute("selected", option.selected));
+    } else if (isToggle(el)) {
+      copy.toggleAttribute("checked", el.checked);
+    } else if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      copy.setAttribute("value", el.value);
+    }
+  });
+}
+
+/** Nhãn của một control: <label for=id> hoặc <label> bọc nó. */
+function labelOf(root: Element, control: Element): Element | null {
+  const id = control.getAttribute("id");
+  const byFor = id ? root.querySelector(`label[for="${CSS.escape(id)}"]`) : null;
+  return byFor ?? control.closest("label");
+}
+
+function strongParagraph(doc: Document, value: string): HTMLParagraphElement {
+  const p = doc.createElement("p");
+  const strong = doc.createElement("strong");
+  strong.textContent = value;
+  p.append(strong);
+  return p;
+}
+
+/** Danh sách lựa chọn: "◉" là mục đang chọn, "○" là mục còn lại. */
+function choiceList(doc: Document, items: Array<{ label: string; selected: boolean }>): HTMLUListElement {
+  const ul = doc.createElement("ul");
+  for (const { label, selected } of items) {
+    const li = doc.createElement("li");
+    li.textContent = `${selected ? "◉" : "○"} ${label}`;
+    ul.append(li);
+  }
+  return ul;
+}
+
+/**
+ * Form tương tác (trang "composer", "configurator"…) -> Markdown đọc được:
+ * - <select>: danh sách mọi option, đánh dấu option đang chọn;
+ * - checkbox: task list GFM `- [x] Nhãn` (mỗi mục một dòng thay vì các <label> inline dính nhau);
+ * - radio: danh sách "◉/○ Nhãn" như <select>;
+ * - ô nhập chữ: giá trị đã gõ, hoặc placeholder in nghiêng;
+ * - <legend> và nhãn của control -> dòng in đậm.
+ * Gọi sau `snapshotFormState`. Checkbox được giữ lại dạng `li > input` để plugin GFM của Turndown sinh "[x]".
+ */
+export function normalizeForms(root: Element) {
+  const doc = root.ownerDocument;
+
+  for (const legend of root.querySelectorAll("legend")) {
+    const title = text(legend);
+    if (title) legend.replaceWith(strongParagraph(doc, title));
+    else legend.remove();
+  }
+
+  for (const select of [...root.querySelectorAll("select")]) {
+    const items = [...select.querySelectorAll("option")]
+      .map((option) => ({ label: text(option), selected: option.hasAttribute("selected") }))
+      .filter((item) => item.label);
+    if (items.length && !items.some((item) => item.selected)) items[0].selected = true;
+    const label = labelOf(root, select);
+    if (label && !label.contains(select)) label.replaceWith(strongParagraph(doc, text(label)));
+    select.replaceWith(items.length ? choiceList(doc, items) : doc.createTextNode(""));
+  }
+
+  for (const field of [...root.querySelectorAll("input, textarea")]) {
+    if (isToggle(field)) continue;
+    const type = field.getAttribute("type")?.toLowerCase() ?? "text";
+    if (field instanceof HTMLInputElement && !["text", "search", "email", "url", "tel", "number", ""].includes(type)) {
+      continue; // hidden, submit, file… — không phải nội dung, ALWAYS_REMOVE sẽ bỏ
+    }
+    const value = (field.getAttribute("value") ?? field.textContent ?? "").trim();
+    const placeholder = (field.getAttribute("placeholder") ?? "").trim();
+    const label = labelOf(root, field);
+    if (label && !label.contains(field)) label.replaceWith(strongParagraph(doc, text(label)));
+    const p = doc.createElement("p");
+    if (value) {
+      const code = doc.createElement("code");
+      code.textContent = value;
+      p.append(code);
+    } else if (placeholder) {
+      const em = doc.createElement("em");
+      em.textContent = placeholder;
+      p.append(em);
+    }
+    field.replaceWith(p);
+  }
+
+  // Gom các checkbox/radio liền nhau (cùng cha) thành một danh sách.
+  const toggles = [...root.querySelectorAll("input")].filter(isToggle);
+  const groups = new Map<Element, Array<{ anchor: Element; input: HTMLInputElement; label: string }>>();
+  for (const input of toggles) {
+    const label = labelOf(root, input);
+    const anchor = label && label.contains(input) ? label : input;
+    let caption = label ? text(label) : "";
+    if (!caption) {
+      // <input id=x><label for=x>…</label> đứng tách nhau, hoặc chữ nằm ngay sau input.
+      caption = text(input.nextElementSibling?.tagName === "LABEL" ? input.nextElementSibling : null);
+      if (!caption && input.nextSibling?.nodeType === Node.TEXT_NODE) caption = (input.nextSibling.textContent ?? "").trim();
+    }
+    if (label && !label.contains(input)) label.remove();
+    // Task list đã có sẵn (li > input): plugin GFM tự xử lý, chỉ cần giữ trạng thái.
+    if (anchor === input && input.parentElement?.tagName === "LI") continue;
+    const parent = anchor.parentElement;
+    if (!parent) continue;
+    const list = groups.get(parent) ?? [];
+    list.push({ anchor, input, label: caption });
+    groups.set(parent, list);
+  }
+
+  for (const items of groups.values()) {
+    const radio = items.every(({ input }) => input.type === "radio");
+    let list: HTMLUListElement;
+    if (radio) {
+      list = choiceList(doc, items.map(({ input, label }) => ({ label, selected: input.hasAttribute("checked") })));
+    } else {
+      list = doc.createElement("ul");
+      for (const { input, label } of items) {
+        const li = doc.createElement("li");
+        const box = doc.createElement("input");
+        box.type = "checkbox";
+        box.toggleAttribute("checked", input.hasAttribute("checked"));
+        li.append(box, label);
+        list.append(li);
+      }
+    }
+    items[0].anchor.replaceWith(list);
+    for (const { anchor } of items.slice(1)) anchor.remove();
+  }
+}
+
 /** Đường dẫn tương đối -> tuyệt đối theo trang gốc; ảnh lazy-load lấy từ data-src. */
 export function absolutizeUrls(root: Element) {
   for (const a of root.querySelectorAll<HTMLAnchorElement>("a[href]")) {

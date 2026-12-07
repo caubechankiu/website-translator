@@ -11,8 +11,10 @@ import {
   flattenDetails,
   hasRenderedMermaid,
   normalizeMermaid,
+  normalizeForms,
   normalizePre,
   removeAll,
+  snapshotFormState,
   text,
 } from "./helpers";
 
@@ -27,7 +29,8 @@ const ALWAYS_REMOVE = [
   "template",
   "svg",
   "button",
-  "input",
+  // Checkbox trong <li> là task list — plugin GFM của Turndown chuyển thành "[x]"/"[ ]".
+  "input:not(li > input[type=checkbox])",
   "select",
   "textarea",
   "iframe",
@@ -88,9 +91,11 @@ async function extractMarkdown(): Promise<ExtractResult | null> {
     if (!original) continue;
 
     const root = original.cloneNode(true) as Element;
+    snapshotFormState(original, root);
     removeAll(root, adapter.remove);
     normalizeMermaid(root, hasRenderedMermaid(root) ? await staticMermaidSources(adapter) : []);
     adapter.normalize?.(root);
+    normalizeForms(root);
     removeAll(root, ALWAYS_REMOVE);
     flattenDetails(root);
     normalizePre(root);
