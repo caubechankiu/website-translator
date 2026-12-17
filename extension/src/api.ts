@@ -7,6 +7,8 @@ export type Translation = {
   translatedAt: string;
   /** Anchor tiêu đề của bản gốc (API cũ chưa có). */
   anchors?: Anchor[];
+  /** SHA-256 (hex) của nội dung gốc đã dịch (API cũ chưa có). */
+  contentHash?: string;
   cached: boolean;
 };
 

@@ -10,6 +10,7 @@
   --accent-fg: #ffffff;
   --danger: #cf222e;
   --ok: #1a7f37;
+  --warn: #9a6700;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -22,6 +23,7 @@
     --accent: #2f81f7;
     --danger: #f85149;
     --ok: #3fb950;
+    --warn: #d29922;
   }
 }
 

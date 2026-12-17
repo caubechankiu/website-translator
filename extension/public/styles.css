@@ -28,6 +28,7 @@ button.icon { padding: 0 6px; background: transparent; border-color: transparent
 .status:empty { display: none; }
 .status.error { color: var(--danger); }
 .status.done { color: var(--ok); }
+.status.warn { color: var(--warn); }
 .status.loading::before {
   content: "";
   display: inline-block;

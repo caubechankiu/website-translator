@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Router } from "express";
 import { z } from "zod";
 import { headingAnchors } from "../anchors.js";
@@ -29,6 +30,8 @@ const toResponse = (w: Website, cached: boolean) => ({
   translatedAt: w.translatedAt,
   /** Anchor tiêu đề của bản gốc, để link "#…" trong bản dịch cuộn đúng chỗ. */
   anchors: headingAnchors(w.originalContent),
+  /** SHA-256 (hex) của nội dung gốc — client so với nội dung hiện tại để biết trang có đổi không. */
+  contentHash: createHash("sha256").update(w.originalContent).digest("hex"),
   cached,
 });
 

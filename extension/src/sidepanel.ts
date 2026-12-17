@@ -12,6 +12,7 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const els = {
   pageTitle: $("page-title"),
   translateBtn: $<HTMLButtonElement>("translate"),
+  checkBtn: $<HTMLButtonElement>("check"),
   settingsBtn: $<HTMLButtonElement>("settings"),
   syncBtn: $<HTMLButtonElement>("sync"),
   status: $("status"),
@@ -25,6 +26,8 @@ type State = {
   translation?: Translation;
   busy?: string;
   error?: string;
+  /** Kết quả "Kiểm tra cập nhật", hiện thay cho dòng "Dịch lúc …". */
+  notice?: { text: string; kind: "done" | "warn" };
 };
 
 let state: State = { supported: false, checking: true };
@@ -151,12 +154,14 @@ async function urlExists(url: string): Promise<boolean> {
 }
 
 function render() {
-  const { supported, checking, translation, busy, error } = state;
+  const { supported, checking, translation, busy, error, notice } = state;
   const showButton = supported && !checking;
 
   els.translateBtn.hidden = !showButton;
   els.translateBtn.disabled = !!busy;
   els.translateBtn.textContent = translation ? "Dịch lại" : "Dịch trang này";
+  els.checkBtn.hidden = !showButton || !translation;
+  els.checkBtn.disabled = !!busy;
   els.output.hidden = !translation;
 
   let message = "";
@@ -168,6 +173,7 @@ function render() {
   else if (translation) {
     const at = new Date(translation.translatedAt).toLocaleString("vi-VN");
     message = `Dịch lúc ${at}`;
+    if (notice) [message, kind] = [`${message}\n${notice.text}`, notice.kind];
   } else message = "Trang này chưa được dịch.";
   els.status.textContent = message;
   els.status.className = `status ${kind}`;
@@ -311,25 +317,23 @@ function looksLikeMarkdown(text: string): boolean {
   return MARKDOWN_PATTERNS.some((re) => re.test(text));
 }
 
-async function startTranslation() {
-  if (!currentTab) return;
-  const { id: tabId, url } = currentTab;
-  const key = pageKey(url);
-  if (inFlight.has(key)) return;
+/** Xin quyền truy cập trang. Phải gọi ngay trong lúc bấm nút (trước mọi await) thì Chrome mới cho hỏi. */
+const requestHostAccess = () =>
+  chrome.permissions.request({ origins: ["http://*/*", "https://*/*"] }).catch(() => false);
 
-  // Phải gọi ngay trong lúc bấm nút (trước mọi await) thì Chrome mới cho hỏi quyền.
-  // Đã cấp rồi thì trả về true luôn, không hỏi lại.
-  const hostAccess = chrome.permissions
-    .request({ origins: ["http://*/*", "https://*/*"] })
-    .catch(() => false);
+type PageContent = { content: string; source: string } | { error: string };
 
-  const gen = generation;
-  // "Dịch lại" luôn gọi Claude, kể cả khi nội dung trùng bản đã lưu.
-  const force = !!state.translation;
-  /** Chỉ cập nhật giao diện nếu người dùng vẫn ở trang này. */
-  const update = (patch: Partial<State>) => gen === generation && setState(patch);
-
-  setState({ busy: "Đang lấy nội dung trang…", error: undefined });
+/**
+ * Lấy Markdown của trang, thử lần lượt: nút Copy raw của GitHub → nút "Copy page" của trang
+ * → clipboard → chuyển HTML sang Markdown theo framework.
+ * `keepClipboard`: không xoá clipboard sau khi đọc (dùng khi chỉ kiểm tra, để lúc dịch còn đọc lại được).
+ */
+async function getPageContent(
+  tabId: number,
+  url: string,
+  hostAccess: Promise<boolean>,
+  { keepClipboard = false } = {},
+): Promise<PageContent> {
   const canAccessPage = await hostAccess;
   let content: string | undefined;
   let source = "nút Copy của trang";
@@ -353,7 +357,7 @@ async function startTranslation() {
       if (clip && looksLikeMarkdown(clip)) {
         content = clip;
         source = "clipboard";
-        void clearClipboard();
+        if (!keepClipboard) void clearClipboard();
       }
     } catch (err) {
       clipboardError = (err as Error).message;
@@ -370,23 +374,79 @@ async function startTranslation() {
   }
 
   if (!content) {
-    return void update({
-      busy: undefined,
+    return {
       error:
         clipboardError ??
         "Không lấy được nội dung trang — hãy copy nội dung Markdown của trang rồi bấm lại.",
-    });
+    };
   }
+  return { content, source };
+}
 
-  const job = translate(url, content, force);
-  inFlight.set(key, { job, source });
+async function startTranslation() {
+  if (!currentTab) return;
+  const { id: tabId, url } = currentTab;
+  const key = pageKey(url);
+  if (inFlight.has(key)) return;
+
+  const hostAccess = requestHostAccess();
+  const gen = generation;
+  // "Dịch lại" luôn gọi Claude, kể cả khi nội dung trùng bản đã lưu.
+  const force = !!state.translation;
+  /** Chỉ cập nhật giao diện nếu người dùng vẫn ở trang này. */
+  const update = (patch: Partial<State>) => gen === generation && setState(patch);
+
+  setState({ busy: "Đang lấy nội dung trang…", error: undefined, notice: undefined });
+  const page = await getPageContent(tabId, url, hostAccess);
+  if ("error" in page) return void update({ busy: undefined, error: page.error });
+
+  const job = translate(url, page.content, force);
+  inFlight.set(key, { job, source: page.source });
   job.finally(() => inFlight.delete(key)).catch(() => {});
 
-  update({ busy: translatingMessage(source), error: undefined });
+  update({ busy: translatingMessage(page.source), error: undefined });
   await track(job, gen);
 }
 
+/** SHA-256 (hex), cùng cách băm với API (nội dung đã trim, giống lúc API lưu). */
+async function sha256Hex(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text.trim()));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** So nội dung hiện tại của trang với bản gốc đã dịch — không gọi Claude. */
+async function checkForUpdate() {
+  const translation = state.translation;
+  if (!currentTab || !translation || state.busy) return;
+  const { id: tabId, url } = currentTab;
+
+  const hostAccess = requestHostAccess();
+  const gen = generation;
+  const update = (patch: Partial<State>) => gen === generation && setState(patch);
+
+  if (!translation.contentHash) {
+    return void setState({ error: "API chưa hỗ trợ kiểm tra cập nhật — hãy cập nhật API." });
+  }
+
+  setState({ busy: "Đang kiểm tra trang gốc có thay đổi không…", error: undefined, notice: undefined });
+  const page = await getPageContent(tabId, url, hostAccess, { keepClipboard: true });
+  if ("error" in page) return void update({ busy: undefined, error: page.error });
+
+  const changed = (await sha256Hex(page.content)) !== translation.contentHash;
+  const at = new Date().toLocaleTimeString("vi-VN");
+  update({
+    busy: undefined,
+    notice: changed
+      ? {
+          kind: "warn",
+          text: `Trang gốc đã thay đổi so với bản đã dịch — bấm "Dịch lại" để cập nhật.\nNguồn Markdown: ${page.source} (kiểm tra lúc ${at})`,
+        }
+      : { kind: "done", text: `Bản dịch đã mới nhất (kiểm tra lúc ${at}).` },
+  });
+}
+
 els.translateBtn.addEventListener("click", startTranslation);
+els.checkBtn.addEventListener("click", checkForUpdate);
 els.settingsBtn.addEventListener("click", () => chrome.runtime.openOptionsPage());
 // Không await trước toggleScrollSync: xin quyền phải nằm ngay trong user gesture.
 els.syncBtn.addEventListener("click", () => void toggleScrollSync(syncStatus));
