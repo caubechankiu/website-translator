@@ -43,13 +43,29 @@ const CONCURRENCY = config.TRANSLATE_CONCURRENCY;
  * (tại ranh giới khối, không cắt ngang code block/bảng), dịch song song rồi ghép lại đúng thứ tự.
  */
 export async function translateToVietnamese(url: string, content: string): Promise<string> {
-  const chunks = splitMarkdown(content, MAX_CHUNK_CHARS);
-  if (chunks.length <= 1) return translateChunk(url, content);
+  const { text, restore } = protectDataUris(content);
+  const chunks = splitMarkdown(text, MAX_CHUNK_CHARS);
+  if (chunks.length <= 1) return restore(await translateChunk(url, text));
 
   const results = await mapWithConcurrency(chunks, CONCURRENCY, (chunk, i) =>
     translateChunk(url, chunk, { index: i + 1, total: chunks.length }),
   );
-  return results.join("\n\n");
+  return restore(results.join("\n\n"));
+}
+
+/** data: URI (vd. sơ đồ SVG inline mà extension chuyển thành ảnh). */
+const DATA_URI = /data:[\w.+-]+\/[\w.+-]+(?:;[\w.+-]+=[\w.+-]+)*(?:;base64)?,[\w+/=%.~-]+/g;
+
+/**
+ * data: URI dài hàng chục KB: tốn token và Claude dễ chép sai. Thay bằng URL ngắn trước khi dịch,
+ * dịch xong thì trả lại.
+ */
+function protectDataUris(content: string): { text: string; restore: (translated: string) => string } {
+  const uris: string[] = [];
+  const text = content.replace(DATA_URI, (uri) => `https://data-uri.invalid/${uris.push(uri) - 1}`);
+  const restore = (translated: string) =>
+    translated.replace(/https:\/\/data-uri\.invalid\/(\d+)/g, (m, i: string) => uris[Number(i)] ?? m);
+  return { text, restore };
 }
 
 async function translateChunk(

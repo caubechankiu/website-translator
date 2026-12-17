@@ -10,6 +10,7 @@ import {
   absolutizeUrls,
   flattenDetails,
   hasRenderedMermaid,
+  inlineSvgImages,
   normalizeMermaid,
   normalizeForms,
   normalizePre,
@@ -92,6 +93,7 @@ async function extractMarkdown(): Promise<ExtractResult | null> {
 
     const root = original.cloneNode(true) as Element;
     snapshotFormState(original, root);
+    inlineSvgImages(original, root);
     removeAll(root, adapter.remove);
     normalizeMermaid(root, hasRenderedMermaid(root) ? await staticMermaidSources(adapter) : []);
     adapter.normalize?.(root);

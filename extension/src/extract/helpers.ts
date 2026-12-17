@@ -298,3 +298,112 @@ export function absolutizeUrls(root: Element) {
 }
 
 export { text };
+
+/** Thuộc tính trình bày SVG được kế thừa: chỉ ghi khi khác phần tử cha. */
+const SVG_INHERITED = [
+  "color",
+  "fill",
+  "fill-opacity",
+  "fill-rule",
+  "stroke",
+  "stroke-width",
+  "stroke-opacity",
+  "stroke-dasharray",
+  "stroke-dashoffset",
+  "stroke-linecap",
+  "stroke-linejoin",
+  "stroke-miterlimit",
+  "paint-order",
+  "font-family",
+  "font-size",
+  "font-style",
+  "font-weight",
+  "letter-spacing",
+  "word-spacing",
+  "text-anchor",
+  "dominant-baseline",
+  "visibility",
+  "marker-start",
+  "marker-mid",
+  "marker-end",
+] as const;
+
+/** Không kế thừa: chỉ ghi khi khác giá trị mặc định. */
+const SVG_OWN: Record<string, string> = { opacity: "1", display: "inline", "stop-color": "rgb(0, 0, 0)", "stop-opacity": "1" };
+
+/** SVG nhỏ hơn ngưỡng này (px) coi là icon, không giữ. */
+const MIN_SVG_SIZE = 48;
+
+/** Kích thước SVG: kích thước đang hiển thị, hoặc width/height/viewBox khi đang bị ẩn (vd. tab chưa mở). */
+function svgSize(svg: SVGSVGElement): { width: number; height: number } {
+  const rect = svg.getBoundingClientRect();
+  if (rect.width && rect.height) return { width: Math.round(rect.width), height: Math.round(rect.height) };
+  const vb = svg.viewBox.baseVal;
+  const width = Number.parseFloat(svg.getAttribute("width") ?? "") || vb?.width || 0;
+  const height = Number.parseFloat(svg.getAttribute("height") ?? "") || vb?.height || 0;
+  return { width: Math.round(width), height: Math.round(height) };
+}
+
+/** url("https://trang/#id") -> url(#id): trong data URI chỉ tham chiếu nội bộ mới dùng được. */
+const localUrl = (value: string) => value.replace(/url\((["']?)[^#)"']*(#[^)"']+)\1\)/g, "url($2)");
+
+/**
+ * Sơ đồ SVG inline -> <img src="data:image/svg+xml…">, để Turndown giữ được dạng ảnh Markdown.
+ * SVG của trang thường lấy màu/font từ CSS ngoài (class, biến CSS) nên khi tách ra sẽ mất style:
+ * ghi computed style của từng phần tử (bản thật trên trang) vào thuộc tính style của bản clone.
+ * Bỏ qua icon (aria-hidden, nhỏ hơn MIN_SVG_SIZE), SVG lồng nhau và diagram Mermaid (xử lý riêng).
+ * Gọi ngay sau khi clone, trước mọi bước xoá phần tử, để ghép cặp được theo thứ tự.
+ */
+export function inlineSvgImages(original: Element, clone: Element) {
+  const live = [...original.querySelectorAll("svg")];
+  const copies = [...clone.querySelectorAll("svg")];
+  if (live.length !== copies.length) return;
+  const doc = clone.ownerDocument;
+
+  live.forEach((svg, i) => {
+    if (svg.parentElement?.closest("svg") || svg.closest(".mermaid, [aria-hidden='true']")) return;
+    const { width, height } = svgSize(svg);
+    if (width < MIN_SVG_SIZE || height < MIN_SVG_SIZE) return;
+
+    const copy = copies[i];
+    const liveEls = [svg, ...svg.querySelectorAll("*")];
+    const copyEls = [copy, ...copy.querySelectorAll("*")];
+    if (liveEls.length !== copyEls.length) return;
+
+    const computed = new Map<Element, CSSStyleDeclaration>();
+    liveEls.forEach((el, j) => {
+      const style = getComputedStyle(el);
+      computed.set(el, style);
+      const parent = el === svg ? undefined : computed.get(el.parentElement!);
+      const decls: string[] = [];
+      for (const prop of SVG_INHERITED) {
+        const value = style.getPropertyValue(prop);
+        if (value && value !== parent?.getPropertyValue(prop)) decls.push(`${prop}:${localUrl(value)}`);
+      }
+      for (const [prop, initial] of Object.entries(SVG_OWN)) {
+        const value = style.getPropertyValue(prop);
+        if (value && value !== initial) decls.push(`${prop}:${value}`);
+      }
+      const target = copyEls[j];
+      if (decls.length) target.setAttribute("style", decls.join(";"));
+      else target.removeAttribute("style");
+    });
+
+    copy.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+    copy.setAttribute("width", String(width));
+    copy.setAttribute("height", String(height));
+    copy.removeAttribute("class");
+    for (const el of copy.querySelectorAll("script, foreignObject")) el.remove();
+
+    const xml = new XMLSerializer().serializeToString(copy);
+    const bytes = new TextEncoder().encode(xml);
+    let binary = "";
+    for (let k = 0; k < bytes.length; k += 0x8000) binary += String.fromCharCode(...bytes.subarray(k, k + 0x8000));
+
+    const img = doc.createElement("img");
+    img.setAttribute("src", `data:image/svg+xml;base64,${btoa(binary)}`);
+    const alt = text(svg.querySelector(":scope > title")) || svg.getAttribute("aria-label") || "";
+    img.setAttribute("alt", alt);
+    copy.replaceWith(img);
+  });
+}
